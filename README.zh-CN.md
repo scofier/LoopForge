@@ -121,7 +121,7 @@ GitLab、Gitea、Gogs 等托管可[配置 Git SSH](docs/deployment.md#git-reposi
 
   | 执行器 | 凭据 | 安装方式 |
   | --- | --- | --- |
-  | **CodeBuddy** | 个人 Key，或管理员配置的平台共享 Key（覆盖对话和 LOOP 运行） | 默认内置，源码构建时可省略 |
+  | **CodeBuddy** | 个人 Key，或管理员配置的平台共享 Key（覆盖对话和 LOOP 运行，可指向自部署模型服务） | 默认内置，源码构建时可省略 |
   | **Codex** | 个人 Key；已连接的执行机器可使用本机登录 | Docker 镜像内置 |
   | **Claude Code** | 个人 Key；已连接的执行机器可使用本机登录 | 首次使用时从 npm 安装并缓存 |
   | **OpenCode · Kimi Code · Pi** | 仅个人 Key | 首次使用时从 npm 安装并缓存 |

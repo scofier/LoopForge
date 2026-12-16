@@ -2097,13 +2097,13 @@ function platformAccountsHTML(){
     </section>`;
 }
 function platformSharedKeyHTML(){
-  const envOptions=CODEBUDDY_ENVIRONMENTS.filter(env=>!env.enterprise).map(env=>`<option value="${escapeHTML(env.value)}">${escapeHTML(codeBuddyEnvironmentLabel(env))}</option>`).join('');
+  const envOptions=CODEBUDDY_ENVIRONMENTS.map(env=>`<option value="${escapeHTML(env.value)}">${escapeHTML(codeBuddyEnvironmentLabel(env))}</option>`).join('');
   return `
     <section class="platform-admin-main-card" id="platformSharedKeyCard">
       <div class="platform-admin-head">
         <div class="platform-admin-head-meta">
           <h2>给没配 Key 的成员用</h2>
-          <p>成员选择 CodeBuddy 且没有个人 CodeBuddy Key 时，可以使用下方勾选的模型。</p>
+          <p>成员选择 CodeBuddy 且没有个人 CodeBuddy Key 时，可以使用下方勾选的模型。共享 Key 也可以指向自部署 / 自定义网关的模型服务。</p>
         </div>
         <span class="platform-admin-count-pill platform-status-pill" data-shared-key-badge>${lfT('加载中','Loading')}</span>
       </div>
@@ -2115,6 +2115,10 @@ function platformSharedKeyHTML(){
               <label class="platform-field"><span>API Key</span><input name="apiKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="ck_ 开头的 CodeBuddy API Key"></label>
               <a class="platform-shared-key-link" data-shared-key-link target="_blank" rel="noopener noreferrer"></a>
             </div>
+            <label class="platform-field"><span>服务地址 / Base URL（可选）</span>
+              <input name="baseUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://llm.example.com/v1">
+              <small class="platform-field-hint">自部署或自定义网关填服务地址和 API Key；留空使用所选网络环境的官方服务。</small>
+            </label>
             <div class="platform-note is-warn" data-shared-key-warning hidden></div>
             <label class="platform-field"><span>默认模型</span><select name="defaultModel"></select><small class="platform-field-hint">没指定模型时用它；LOOP 角色的模型不在允许范围内时也改用它。</small></label>
           </div>
@@ -2242,7 +2246,7 @@ async function loadPlatformAccounts(host){
 async function loadPlatformSharedKey(host){
   const card=host.querySelector('#platformSharedKeyCard');if(!card)return;
   const form=card.querySelector('#platformSharedKeyForm');
-  const env=form.elements.internetEnvironment,key=form.elements.apiKey,extra=form.elements.extraModels,defaultSelect=form.elements.defaultModel;
+  const env=form.elements.internetEnvironment,key=form.elements.apiKey,baseUrl=form.elements.baseUrl,extra=form.elements.extraModels,defaultSelect=form.elements.defaultModel;
   const modelsHost=card.querySelector('[data-shared-models]'),badge=card.querySelector('[data-shared-key-badge]'),meta=card.querySelector('[data-shared-key-meta]');
   const link=card.querySelector('[data-shared-key-link]'),warning=card.querySelector('[data-shared-key-warning]'),clear=card.querySelector('[data-shared-key-clear]');
   let status=null,catalog=[],selected=[];
@@ -2266,7 +2270,7 @@ async function loadPlatformSharedKey(host){
     });
     renderDefault();
   };
-  const renderLink=()=>{link.href=codeBuddyKeyURL(env.value);link.textContent=`${codeBuddyKeyLinkLabel(env.value)} ↗`};
+  const renderLink=()=>{link.hidden=!codeBuddyKeyURL(env.value);link.href=codeBuddyKeyURL(env.value);link.textContent=`${codeBuddyKeyLinkLabel(env.value)} ↗`};
   const renderStatus=()=>{
     const on=!!status?.configured,envInfo=CODEBUDDY_ENVIRONMENTS.find(e=>e.value===(status?.internetEnvironment||''))||CODEBUDDY_ENVIRONMENTS[0];
     const tone=on?'on':status?.legacySponsor?'legacy':'off';
@@ -2278,7 +2282,9 @@ async function loadPlatformSharedKey(host){
     const parts=[];
     if(on){
       const n=(status.models||[]).length,first=sharedModelLabel(status.models?.[0]),by=status.updatedBy||'';
-      parts.push(lfT(`当前：${envInfo.label}，${n} 个模型，默认 ${first}${by?`，${by} 最后修改`:''}。`,`Current: ${envInfo.label}, ${n} model${n===1?'':'s'}, default ${first}${by?`, last changed by ${by}`:''}.`));
+      let summary=lfT(`当前：${envInfo.label}，${n} 个模型，默认 ${first}${by?`，${by} 最后修改`:''}。`,`Current: ${envInfo.label}, ${n} model${n===1?'':'s'}, default ${first}${by?`, last changed by ${by}`:''}.`);
+      if(status.baseUrl)summary+=lfT(`服务地址 ${status.baseUrl}。`,`Service ${status.baseUrl}.`);
+      parts.push(summary);
     }
     else parts.push(lfT('尚未配置共享 CodeBuddy Key。成员可以使用个人执行器进行对话和运行 LOOP。','Members can use their personal executors for chats and LOOPs. No shared CodeBuddy key is configured.'));
     const sponsor=status?.legacySponsor;
@@ -2301,6 +2307,7 @@ async function loadPlatformSharedKey(host){
   try{
     status=await fetchStatus();
     env.value=status?.internetEnvironment||'';
+    baseUrl.value=status?.baseUrl||'';
     selected=status?.configured?[...(status.models||[])]:(status?.legacySponsorModel?[status.legacySponsorModel]:[]);
     renderStatus();renderLink();renderModels();
   }catch(e){
@@ -2314,25 +2321,30 @@ async function loadPlatformSharedKey(host){
     renderModels();
   };
   extra.oninput=renderDefault;
-  key.oninput=()=>{const text=credentialSecretWarning(credentialKind('codeBuddyApiKey'),key.value);warning.textContent=text;warning.hidden=!text};
+  // A custom service address makes a non-ck_ key legitimate, so the advisory
+  // follows the typed address as well as the key.
+  const refreshSecretWarning=()=>{const text=credentialSecretWarning(credentialKind('codeBuddyApiKey'),key.value,baseUrl.value);warning.textContent=text;warning.hidden=!text};
+  key.oninput=refreshSecretWarning;baseUrl.oninput=refreshSecretWarning;
   form.onsubmit=async e=>{
     e.preventDefault();
     const models=chosen();
     if(!models.length)return toast('请至少勾选一个允许使用的模型','err');
     if(!status?.configured&&!key.value.trim())return toast('请填写 CodeBuddy API Key','err');
+    if(codeBuddyUsesEnterpriseEndpoint(env.value)&&!baseUrl.value.trim())return toast(lfT('CodeBuddy 企业域需要填写服务地址','Enter the service address for the CodeBuddy enterprise domain.'),'err');
     const first=defaultSelect.value&&models.includes(defaultSelect.value)?defaultSelect.value:models[0];
     const ordered=[first,...models.filter(id=>id!==first)];
     const submit=form.querySelector('button[type="submit"]');if(submit)submit.disabled=true;
     try{
-      status=await api('/api/platform/codebuddy-key',{method:'PUT',body:JSON.stringify({apiKey:key.value.trim(),internetEnvironment:env.value,models:ordered})});
+      status=await api('/api/platform/codebuddy-key',{method:'PUT',body:JSON.stringify({apiKey:key.value.trim(),internetEnvironment:env.value,baseUrl:baseUrl.value.trim(),models:ordered})});
       key.value='';warning.hidden=true;extra.value='';selected=[...(status.models||ordered)];
+      baseUrl.value=status?.baseUrl||'';
       renderStatus();renderModels();syncBootstrap();toast('共享 Key 已保存','ok');
     }catch(err){toast(err.message,'err')}
     finally{if(submit)submit.disabled=false}
   };
   clear.onclick=async()=>{
     if(!await afConfirm({title:'停用共享 Key',message:'停用后，没配自己 Key 的成员将不能再用共享 Key 对话和跑 LOOP。确定停用？',danger:true,confirmText:'停用'}))return;
-    try{status=await api('/api/platform/codebuddy-key',{method:'DELETE'});renderStatus();syncBootstrap();toast('共享 Key 已停用','ok')}
+    try{status=await api('/api/platform/codebuddy-key',{method:'DELETE'});baseUrl.value='';warning.hidden=true;renderStatus();syncBootstrap();toast('共享 Key 已停用','ok')}
     catch(err){toast(err.message,'err')}
   };
 }

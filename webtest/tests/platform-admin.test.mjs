@@ -365,6 +365,15 @@ test('platform admins share a CodeBuddy key limited to the models they pick', as
   form.elements.internetEnvironment.dispatchEvent(new app.window.Event('change', { bubbles: true }));
   await settle(6);
   assert.equal(card.querySelector('[data-shared-key-link]').getAttribute('href'), 'https://copilot.tencent.com/profile/');
+  assert.ok(form.elements.baseUrl, 'the card offers an optional service address');
+  assert.equal(form.elements.baseUrl.value, '');
+  form.elements.internetEnvironment.value = 'selfhosted';
+  form.elements.internetEnvironment.dispatchEvent(new app.window.Event('change', { bubbles: true }));
+  await settle(6);
+  assert.ok(card.querySelector('[data-shared-key-link]').hidden, 'an enterprise domain has no key page to link');
+  form.elements.internetEnvironment.value = 'internal';
+  form.elements.internetEnvironment.dispatchEvent(new app.window.Event('change', { bubbles: true }));
+  await settle(6);
   const box = (id) => card.querySelector(`[data-shared-models] input[value="${id}"]`);
   box('glm-5.1').checked = true;
   box('glm-5.1').dispatchEvent(new app.window.Event('change', { bubbles: true }));
@@ -386,7 +395,7 @@ test('platform admins share a CodeBuddy key limited to the models they pick', as
   form.dispatchEvent(new app.window.Event('submit', { bubbles: true, cancelable: true }));
   await settle(6);
   const put = app.router.calls.find((call) => call.method === 'PUT' && call.path === '/api/platform/codebuddy-key');
-  assert.deepEqual(put.body, { apiKey: 'ck_shared', internetEnvironment: 'internal', models: ['glm-5.1', 'deepseek-v4.1-flash', 'custom-model'] });
+  assert.deepEqual(put.body, { apiKey: 'ck_shared', internetEnvironment: 'internal', baseUrl: '', models: ['glm-5.1', 'deepseek-v4.1-flash', 'custom-model'] });
   assert.equal(form.elements.apiKey.value, '', 'the key is not kept in the page');
   assert.equal(form.elements.apiKey.placeholder, '已配置，留空保持不变');
   assert.match(card.querySelector('[data-shared-key-badge]').textContent, /已启用/);
@@ -403,6 +412,99 @@ test('platform admins share a CodeBuddy key limited to the models they pick', as
   assert.ok(app.router.calls.some((call) => call.method === 'DELETE' && call.path === '/api/platform/codebuddy-key'));
   assert.match(card.querySelector('[data-shared-key-badge]').textContent, /使用旧配置/);
   assert.equal(app.evaluate(`state.data.sponsoredModel`), 'deepseek-v4.1-flash');
+});
+
+test('platform admins point the shared CodeBuddy key at their own model service', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  app.evaluate(`state.currentUser={...state.data.users[0],isGuest:false,isPlatformAdmin:true}`);
+  let saved = { configured: true, internetEnvironment: 'internal', baseUrl: 'https://llm.example.com/v1', models: ['glm-5.1'], updatedBy: 'owner' };
+  app.router.get('/api/platform/admins', []);
+  app.router.get('/api/platform/accounts', { accounts: [], signupEnabled: true });
+  app.router.get(/^\/api\/platform\/codebuddy-key/, { ...saved, catalog: [] });
+  app.router.put('/api/platform/codebuddy-key', (call) => {
+    if (!call.body.apiKey && call.body.baseUrl !== saved.baseUrl) {
+      return { status: 400, body: { error: '更换服务地址需要重新填写 API Key' } };
+    }
+    saved = { ...saved, internetEnvironment: call.body.internetEnvironment, baseUrl: call.body.baseUrl, models: call.body.models };
+    return saved;
+  });
+  app.evaluate(`renderPlatformAdminPanel()`);
+  await settle(8);
+  const card = app.document.querySelector('#platformSharedKeyCard');
+  const form = card.querySelector('#platformSharedKeyForm');
+  assert.equal(form.elements.baseUrl.value, 'https://llm.example.com/v1', 'the saved service address is shown');
+  assert.equal(form.elements.apiKey.value, '', 'the key is never filled back in');
+  assert.match(card.querySelector('[data-shared-key-meta]').textContent, /服务地址 https:\/\/llm\.example\.com\/v1/);
+  assert.ok(card.querySelector('[data-shared-models] input[value="glm-5.1"]'), 'an empty catalog still lists the allowed models');
+
+  // A key for the administrator's own gateway is not a third-party key: the
+  // advisory only fires once the address is cleared again.
+  const warning = card.querySelector('[data-shared-key-warning]');
+  form.elements.apiKey.value = 'sk-selfhosted';
+  form.elements.apiKey.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  assert.equal(warning.hidden, true, 'a custom service address accepts a key that is not ck_');
+  form.elements.baseUrl.value = '';
+  form.elements.baseUrl.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  assert.equal(warning.hidden, false, 'without an address the same key is a third-party key');
+  form.elements.baseUrl.value = 'https://llm.example.com/v1';
+  form.elements.apiKey.value = '';
+  form.elements.baseUrl.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  assert.equal(warning.hidden, true);
+
+  // A new address needs the key again: the backend refuses and the form is kept.
+  form.elements.baseUrl.value = 'https://other.example.com/v1';
+  form.dispatchEvent(new app.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(6);
+  const refused = app.router.calls.filter((call) => call.method === 'PUT' && call.path === '/api/platform/codebuddy-key').at(-1);
+  assert.equal(refused.body.baseUrl, 'https://other.example.com/v1');
+  assert.equal(refused.body.apiKey, '');
+  assert.match(app.document.querySelector('#toastContainer').textContent, /更换服务地址需要重新填写 API Key/);
+  assert.equal(form.elements.baseUrl.value, 'https://other.example.com/v1', 'the typed address stays in the form');
+
+  // Restating the key saves the new address, reported in the summary.
+  form.elements.apiKey.value = 'ck_shared';
+  form.dispatchEvent(new app.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(6);
+  const accepted = app.router.calls.filter((call) => call.method === 'PUT' && call.path === '/api/platform/codebuddy-key').at(-1);
+  assert.deepEqual(accepted.body, { apiKey: 'ck_shared', internetEnvironment: 'internal', baseUrl: 'https://other.example.com/v1', models: ['glm-5.1'] });
+  assert.match(card.querySelector('[data-shared-key-meta]').textContent, /服务地址 https:\/\/other\.example\.com\/v1/);
+  assert.equal(form.elements.apiKey.value, '');
+
+  // An enterprise domain without an address never reaches the server.
+  form.elements.internetEnvironment.value = 'cloudhosted';
+  form.elements.internetEnvironment.dispatchEvent(new app.window.Event('change', { bubbles: true }));
+  await settle(6);
+  form.elements.baseUrl.value = '';
+  const before = app.router.calls.filter((call) => call.method === 'PUT').length;
+  form.dispatchEvent(new app.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(4);
+  assert.equal(app.router.calls.filter((call) => call.method === 'PUT').length, before, 'an enterprise domain needs an address');
+  assert.match(app.document.querySelector('#toastContainer').textContent, /服务地址/);
+
+  // Leaving the address blank clears it back to the official endpoint.
+  form.elements.internetEnvironment.value = 'internal';
+  form.elements.internetEnvironment.dispatchEvent(new app.window.Event('change', { bubbles: true }));
+  await settle(6);
+  form.elements.baseUrl.value = '';
+  form.elements.apiKey.value = 'ck_shared';
+  form.dispatchEvent(new app.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(6);
+  const cleared = app.router.calls.filter((call) => call.method === 'PUT' && call.path === '/api/platform/codebuddy-key').at(-1);
+  assert.equal(cleared.body.baseUrl, '', 'an empty address asks the server to clear it');
+  assert.doesNotMatch(card.querySelector('[data-shared-key-meta]').textContent, /服务地址/);
+
+  // Deactivating the shared key also drops the address the form still showed,
+  // so the next save cannot silently write it back.
+  app.router.delete('/api/platform/codebuddy-key', () => ({ configured: false, internetEnvironment: '', baseUrl: '', models: [] }));
+  form.elements.baseUrl.value = 'https://stale.example/v1';
+  card.querySelector('[data-shared-key-clear]').click();
+  await settle();
+  app.document.querySelector('#confirmOkBtn').click();
+  await settle(6);
+  assert.ok(app.router.calls.some((call) => call.method === 'DELETE' && call.path === '/api/platform/codebuddy-key'));
+  assert.equal(form.elements.baseUrl.value, '', 'deactivating clears the stale service address');
+  assert.match(card.querySelector('[data-shared-key-badge]').textContent, /未启用/);
 });
 
 test('platform admins authorize HTTPS and HTTP separately in the Git host trust tab', async (t) => {

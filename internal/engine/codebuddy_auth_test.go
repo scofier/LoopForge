@@ -175,3 +175,46 @@ func TestSponsoredExecutorPinsModelAndExplains(t *testing.T) {
 		t.Fatalf("run notes = %d, events %+v", notes, current.Events)
 	}
 }
+
+// The shared key's custom model service address reaches the run credential and
+// the CLI environment; an empty address keeps the official endpoint.
+func TestResolveCodeBuddyCredentialCarriesSharedBaseURL(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	for _, user := range []domain.User{
+		{ID: 21, LoginName: "owner", CodeBuddyAPIKey: "ck_user"},
+		{ID: 22, LoginName: "newcomer"},
+	} {
+		if err := s.PutUser(user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const address = "https://llm.example.com/v1"
+	if err := s.SetPlatformCodeBuddyKey(repo.PlatformCodeBuddyKeyUpdate{APIKey: "ck_platform", InternetEnvironment: "internal", BaseURL: address, Models: []string{"glm-5.1", "kimi-k2.6"}}, 21); err != nil {
+		t.Fatal(err)
+	}
+	got := resolveCodeBuddyCredential(s, 22)
+	if got.APIKey != "ck_platform" || got.BaseURL != address || got.InternetEnvironment != "internal" || !got.Sponsored || strings.Join(got.SponsoredModels, ",") != "glm-5.1,kimi-k2.6" {
+		t.Fatalf("shared credential = %+v", got)
+	}
+	env := map[string]string{}
+	if _, err := runtime.BindCodeBuddyCredential([]string{"codebuddy", "-p", "--", "prompt"}, env, got, t.TempDir(), "", false); err != nil {
+		t.Fatal(err)
+	}
+	if env["CODEBUDDY_BASE_URL"] != address || env["CODEBUDDY_API_KEY"] != "ck_platform" {
+		t.Fatalf("bound environment = %+v", env)
+	}
+	if own := resolveCodeBuddyCredential(s, 21); own.APIKey != "ck_user" || own.Sponsored || own.BaseURL != "" {
+		// A user with a personal key keeps their own credential.
+		t.Fatalf("personal credential = %+v", own)
+	}
+	if err := s.SetPlatformCodeBuddyKey(repo.PlatformCodeBuddyKeyUpdate{APIKey: "ck_platform", InternetEnvironment: "internal", BaseURL: "", Models: []string{"glm-5.1"}}, 21); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveCodeBuddyCredential(s, 22); got.BaseURL != "" || got.APIKey != "ck_platform" {
+		t.Fatalf("cleared address credential = %+v", got)
+	}
+}

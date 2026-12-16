@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -249,4 +251,151 @@ func stubCLIModelDiscovery(t *testing.T) {
 		cliModelCache = map[string]cliModelEntry{}
 		cliModelMu.Unlock()
 	})
+}
+
+// The shared key can point at a self-hosted or custom gateway model service.
+// The request never names an address to probe, and changing the saved address
+// requires restating the write-only key.
+func TestPlatformSharedCodeBuddyKeyServiceAddress(t *testing.T) {
+	s, client, owner, member := platformSettingsFixture(t)
+	stubCLIModelDiscovery(t)
+	previous := assistantEngineDiscover
+	t.Cleanup(func() { assistantEngineDiscover = previous })
+	const path = "/api/platform/codebuddy-key"
+	const origin = "http://localhost"
+	const address = "https://shared-address.example/v1"
+	var discovered []string
+	assistantEngineDiscover = func(_ context.Context, engine string, _ bool, key, baseURL string) ([]assistantDiscoveredModel, error) {
+		discovered = append(discovered, baseURL)
+		if engine != assistantEngineCodeBuddy || baseURL != address || key != "ck_shared_address" {
+			t.Errorf("unexpected discovery: engine=%s key=%s baseUrl=%s", engine, key, baseURL)
+			return nil, errors.New("unexpected endpoint")
+		}
+		return []assistantDiscoveredModel{{ID: "self-hosted-model", Name: "Self-hosted"}}, nil
+	}
+
+	if w := client.call(member, "PUT", path, origin, `{"apiKey":"ck_member","internetEnvironment":"internal","baseUrl":"https://member.example/v1","models":["glm-5.1"]}`); w.Code != 403 {
+		t.Fatalf("member save address: %d", w.Code)
+	}
+	// B1: a valid address is stored trimmed and the key is never echoed.
+	w := client.call(owner, "PUT", path, origin, `{"apiKey":"ck_shared_address","internetEnvironment":"internal","baseUrl":"  https://shared-address.example/v1  ","models":["glm-5.1"]}`)
+	var saved repo.PlatformCodeBuddyKeyStatus
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.BaseURL != address || strings.Contains(w.Body.String(), "ck_shared_address") {
+		t.Fatalf("save address: %d %s", w.Code, w.Body.String())
+	}
+	if key, ok := s.SharedCodeBuddyKey(); !ok || key.BaseURL != address || key.APIKey != "ck_shared_address" {
+		t.Fatalf("stored key = %+v", key)
+	}
+
+	// The saved address is probed and its models are listed.
+	w = client.call(owner, "GET", path, "", "")
+	var status platformCodeBuddyKeyResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.BaseURL != address ||
+		len(status.Catalog) != 1 || status.Catalog[0].ID != "self-hosted-model" || strings.Contains(w.Body.String(), "ck_shared_address") {
+		t.Fatalf("status with address: %d %s", w.Code, w.Body.String())
+	}
+	if len(discovered) != 1 {
+		t.Fatalf("discovery calls = %v", discovered)
+	}
+
+	// B6: a query parameter cannot name an address to probe.
+	if w := client.call(owner, "GET", path+"?baseUrl=https://attacker.invalid", "", ""); w.Code != 200 || strings.Contains(w.Body.String(), "attacker.invalid") || strings.Contains(w.Body.String(), "ck_shared_address") {
+		t.Fatalf("query address accepted: %d %s", w.Code, w.Body.String())
+	}
+	for _, probed := range discovered {
+		if strings.Contains(probed, "attacker.invalid") {
+			t.Fatalf("the request probed an unsaved address: %v", discovered)
+		}
+	}
+
+	// B2: an invalid service address is rejected without changing the settings.
+	for _, bad := range []string{"ftp://shared-address.example", "https://", "https://user:pass@shared-address.example", address + "?q=1", address + "#frag", "https://shared-address.example/" + strings.Repeat("a", 2048)} {
+		body, _ := json.Marshal(map[string]any{"apiKey": "ck_shared_address", "internetEnvironment": "internal", "baseUrl": bad, "models": []string{"glm-5.1"}})
+		if w := client.call(owner, "PUT", path, origin, string(body)); w.Code != 400 {
+			t.Fatalf("invalid address %q: %d %s", bad, w.Code, w.Body.String())
+		}
+	}
+	if key, _ := s.SharedCodeBuddyKey(); key.BaseURL != address || key.APIKey != "ck_shared_address" {
+		t.Fatalf("invalid address changed the settings: %+v", key)
+	}
+
+	// B4: an omitted baseUrl keeps the address, and the models keep the key.
+	if w := client.call(owner, "PUT", path, origin, `{"internetEnvironment":"internal","models":["glm-5.1","kimi-k2.6"]}`); w.Code != 200 {
+		t.Fatalf("models-only update: %d %s", w.Code, w.Body.String())
+	}
+	if key, _ := s.SharedCodeBuddyKey(); key.BaseURL != address || key.APIKey != "ck_shared_address" || strings.Join(key.Models, ",") != "glm-5.1,kimi-k2.6" {
+		t.Fatalf("models-only update key = %+v", key)
+	}
+
+	// Changing or clearing the address without restating the key is refused.
+	for _, next := range []string{"", "https://rotated-address.example/v1"} {
+		body, _ := json.Marshal(map[string]any{"internetEnvironment": "internal", "baseUrl": next, "models": []string{"glm-5.1"}})
+		if w := client.call(owner, "PUT", path, origin, string(body)); w.Code != 400 || !strings.Contains(w.Body.String(), "API Key") {
+			t.Fatalf("address change to %q without a key: %d %s", next, w.Code, w.Body.String())
+		}
+	}
+	if key, _ := s.SharedCodeBuddyKey(); key.BaseURL != address || key.APIKey != "ck_shared_address" {
+		t.Fatalf("refused change altered the settings: %+v", key)
+	}
+	if w := client.call(owner, "PUT", path, origin, `{"apiKey":"ck_rotated_address","internetEnvironment":"internal","baseUrl":"https://rotated-address.example/v1","models":["glm-5.1"]}`); w.Code != 200 {
+		t.Fatalf("address change with a key: %d %s", w.Code, w.Body.String())
+	}
+	if key, _ := s.SharedCodeBuddyKey(); key.BaseURL != "https://rotated-address.example/v1" || key.APIKey != "ck_rotated_address" {
+		t.Fatalf("rotated key = %+v", key)
+	}
+	// An explicit empty address returns to the official endpoint.
+	if w := client.call(owner, "PUT", path, origin, `{"apiKey":"ck_rotated_address","internetEnvironment":"internal","baseUrl":"","models":["glm-5.1"]}`); w.Code != 200 {
+		t.Fatalf("clear address: %d %s", w.Code, w.Body.String())
+	}
+	if key, _ := s.SharedCodeBuddyKey(); key.BaseURL != "" || key.APIKey != "ck_rotated_address" {
+		t.Fatalf("cleared address key = %+v", key)
+	}
+	if w := client.call(owner, "GET", path, "", ""); w.Code != 200 || strings.Contains(w.Body.String(), "shared-address.example") {
+		t.Fatalf("status after clearing the address: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The enterprise CodeBuddy domains are available to the shared key, need a
+// service address, and only list models from a saved address.
+func TestPlatformSharedCodeBuddyKeyEnterpriseEnvironment(t *testing.T) {
+	s, client, owner, _ := platformSettingsFixture(t)
+	stubCLIModelDiscovery(t)
+	const path, origin = "/api/platform/codebuddy-key", "http://localhost"
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/tenant/v3/config" || r.Header.Get("Authorization") != "Bearer ck_enterprise_shared" {
+			t.Errorf("unexpected enterprise request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":{"models":[{"id":"default"},{"id":"company-model","name":"Company"}]}}`)
+	}))
+	t.Cleanup(service.Close)
+	base := service.URL + "/tenant"
+
+	if w := client.call(owner, "PUT", path, origin, `{"apiKey":"ck_enterprise_shared","internetEnvironment":"selfhosted","models":["company-model"]}`); w.Code != 400 || !strings.Contains(w.Body.String(), "服务地址") {
+		t.Fatalf("enterprise without an address: %d %s", w.Code, w.Body.String())
+	}
+	// An enterprise preview without a saved address lists nothing.
+	w := client.call(owner, "GET", path+"?environment=selfhosted", "", "")
+	var preview platformCodeBuddyKeyResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || len(preview.Catalog) != 0 || strings.Contains(w.Body.String(), "ck_enterprise_shared") {
+		t.Fatalf("enterprise preview: %d %s", w.Code, w.Body.String())
+	}
+	body, _ := json.Marshal(map[string]any{"apiKey": "ck_enterprise_shared", "internetEnvironment": domain.CodeBuddyCloudHosted, "baseUrl": base, "models": []string{"company-model"}})
+	if w := client.call(owner, "PUT", path, origin, string(body)); w.Code != 200 {
+		t.Fatalf("save enterprise address: %d %s", w.Code, w.Body.String())
+	}
+	if key, _ := s.SharedCodeBuddyKey(); key.BaseURL != base || key.InternetEnvironment != domain.CodeBuddyCloudHosted {
+		t.Fatalf("enterprise shared key = %+v", key)
+	}
+	w = client.call(owner, "GET", path+"?environment="+domain.CodeBuddyCloudHosted, "", "")
+	var status platformCodeBuddyKeyResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.InternetEnvironment != domain.CodeBuddyCloudHosted ||
+		len(status.Catalog) != 1 || status.Catalog[0].ID != "company-model" || strings.Contains(w.Body.String(), "ck_enterprise_shared") {
+		t.Fatalf("enterprise catalog: %d %s", w.Code, w.Body.String())
+	}
+	// Another environment's preview never probes the enterprise address.
+	if w := client.call(owner, "GET", path+"?environment=internal", "", ""); w.Code != 200 {
+		t.Fatalf("other environment preview: %d %s", w.Code, w.Body.String())
+	}
 }

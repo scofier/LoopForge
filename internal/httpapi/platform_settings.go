@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -258,6 +259,51 @@ type platformCodeBuddyKeyResponse struct {
 	Catalog []assistantModel `json:"catalog"`
 }
 
+func codeBuddyEnvironmentError(lang locale.Language) string {
+	return lang.Text(
+		"CodeBuddy 网络环境只能是国际站（留空）、国内站（internal）、iOA（ioa）或企业域（cloudhosted / selfhosted）",
+		"CodeBuddy network environment must be Global (empty), China (internal), iOA (ioa), or an enterprise domain (cloudhosted / selfhosted).")
+}
+
+// platformSharedKeyCatalog lists the models offered in environment. Only a
+// saved custom service address is probed, with the saved key: the request
+// never names an address, so an administrator cannot send the write-only key
+// to an arbitrary host. Discovery failures leave the catalog empty and the
+// saved settings untouched; administrators can still type model IDs.
+func (h *usersHandlers) platformSharedKeyCatalog(ctx context.Context, environment string) []assistantModel {
+	key, shared := h.repo.SharedCodeBuddyKey()
+	platformKey := shared && key.SponsorID == 0
+	baseURL := ""
+	if platformKey {
+		baseURL = strings.TrimSpace(key.BaseURL)
+	}
+	if platformKey && baseURL != "" && key.InternetEnvironment == environment {
+		probe := domain.User{CodeBuddyAPIKey: key.APIKey, CodeBuddyBaseURL: baseURL, CodeBuddyInternetEnvironment: key.InternetEnvironment}
+		discovery := assistantDiscoveredModelsFor(ctx, probe, assistantEngineCodeBuddy)
+		models := make([]assistantModel, 0, len(discovery.models))
+		for _, item := range discovery.models {
+			if !assistantValidEngineModel(item.ID) || codeBuddyIsDefaultModel(item.ID) {
+				continue
+			}
+			name := strings.TrimSpace(item.Name)
+			if name == "" {
+				name = item.ID
+			}
+			models = append(models, assistantListedModel(item.ID, name, ""))
+		}
+		return models
+	}
+	if domain.CodeBuddyUsesEnterpriseEndpoint(environment) {
+		return []assistantModel{}
+	}
+	apiKey := ""
+	if platformKey && key.InternetEnvironment == environment {
+		apiKey = key.APIKey
+	}
+	refreshCLIModels(ctx, environment, apiKey)
+	return loadAssistantModels(environment, apiKey).Models
+}
+
 // platformCodeBuddyKey shows and edits the shared CodeBuddy API Key. The key
 // itself is write-only: responses only say whether one is configured.
 func (h *usersHandlers) platformCodeBuddyKey(c *gin.Context) {
@@ -272,18 +318,13 @@ func (h *usersHandlers) platformCodeBuddyKey(c *gin.Context) {
 		environment := status.InternetEnvironment
 		if raw, ok := c.GetQuery("environment"); ok {
 			normalized, valid := domain.NormalizeCodeBuddyInternetEnvironment(raw)
-			if !valid || domain.CodeBuddyUsesEnterpriseEndpoint(normalized) {
-				c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("CodeBuddy 网络环境只能是国际站（留空）、国内站（internal）或 iOA（ioa）", "CodeBuddy network environment must be Global (empty), China (internal), or iOA (ioa).")})
+			if !valid {
+				c.JSON(http.StatusBadRequest, gin.H{"error": codeBuddyEnvironmentError(lang)})
 				return
 			}
 			environment = normalized
 		}
-		apiKey := ""
-		if key, ok := h.repo.SharedCodeBuddyKey(); ok && key.SponsorID == 0 && key.InternetEnvironment == environment {
-			apiKey = key.APIKey
-		}
-		refreshCLIModels(c.Request.Context(), environment, apiKey)
-		catalog := loadAssistantModels(environment, apiKey).Models
+		catalog := h.platformSharedKeyCatalog(c.Request.Context(), environment)
 		c.JSON(http.StatusOK, platformCodeBuddyKeyResponse{PlatformCodeBuddyKeyStatus: status, Catalog: catalog})
 	case http.MethodPut:
 		h.savePlatformCodeBuddyKey(c)
@@ -310,6 +351,7 @@ func (h *usersHandlers) savePlatformCodeBuddyKey(c *gin.Context) {
 	var input struct {
 		APIKey              string   `json:"apiKey"`
 		InternetEnvironment string   `json:"internetEnvironment"`
+		BaseURL             *string  `json:"baseUrl"`
 		Models              []string `json:"models"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
@@ -317,13 +359,25 @@ func (h *usersHandlers) savePlatformCodeBuddyKey(c *gin.Context) {
 		return
 	}
 	environment, ok := domain.NormalizeCodeBuddyInternetEnvironment(input.InternetEnvironment)
-	if !ok || domain.CodeBuddyUsesEnterpriseEndpoint(environment) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("CodeBuddy 网络环境只能是国际站（留空）、国内站（internal）或 iOA（ioa）", "CodeBuddy network environment must be Global (empty), China (internal), or iOA (ioa).")})
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": codeBuddyEnvironmentError(lang)})
 		return
 	}
 	key := strings.TrimSpace(input.APIKey)
 	if len(key) > 4096 || strings.ContainsAny(key, " \t\r\n") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("API Key 格式不正确", "Invalid API key format.")})
+		return
+	}
+	baseURL := strings.TrimSpace(h.repo.PlatformCodeBuddyKeyStatus().BaseURL)
+	if input.BaseURL != nil {
+		baseURL = strings.TrimSpace(*input.BaseURL)
+	}
+	if !validCLIBaseURL(baseURL) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text(errInvalidCLIBaseURL, "Enter the service address as an HTTP(S) URL without credentials, query string or fragment.")})
+		return
+	}
+	if domain.CodeBuddyUsesEnterpriseEndpoint(environment) && baseURL == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("CodeBuddy 企业域需要填写服务地址", "Enter the service address for the CodeBuddy enterprise domain.")})
 		return
 	}
 	models, err := sharedCodeBuddyModels(input.Models, lang)
@@ -335,9 +389,13 @@ func (h *usersHandlers) savePlatformCodeBuddyKey(c *gin.Context) {
 	if current, ok := h.requestUser(c.Request, true); ok {
 		actorID = current.ID
 	}
-	err = h.repo.SetPlatformCodeBuddyKey(repo.PlatformCodeBuddyKeyUpdate{APIKey: key, InternetEnvironment: environment, Models: models}, actorID)
+	err = h.repo.SetPlatformCodeBuddyKey(repo.PlatformCodeBuddyKeyUpdate{APIKey: key, InternetEnvironment: environment, BaseURL: baseURL, Models: models}, actorID)
 	if errors.Is(err, repo.ErrSharedCodeBuddyKeyRequired) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("请填写 CodeBuddy API Key", "Enter the CodeBuddy API key.")})
+		return
+	}
+	if errors.Is(err, repo.ErrSharedCodeBuddyBaseURLKeyRequired) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("更换服务地址需要重新填写 API Key", "Enter the API key again to change the service address.")})
 		return
 	}
 	if err != nil {

@@ -32,7 +32,10 @@ const (
 
 // SharedCodeBuddyKey is the key users without their own borrow.
 type SharedCodeBuddyKey struct {
-	APIKey              string
+	APIKey string
+	// BaseURL is the administrator's own model service; empty uses the official
+	// endpoint of InternetEnvironment.
+	BaseURL             string
 	InternetEnvironment string
 	// Models are the models it may run; the first is the default.
 	Models []string
@@ -64,10 +67,20 @@ func (k SharedCodeBuddyKey) Model(requested string) (string, bool) {
 type platformCodeBuddyKeyRow struct {
 	ID                  int64      `gorm:"column:id;primaryKey;autoIncrement:false"`
 	APIKey              string     `gorm:"column:api_key;type:text;not null"`
+	BaseURL             *string    `gorm:"column:base_url;type:text"`
 	InternetEnvironment string     `gorm:"column:internet_environment;size:64;not null;default:''"`
 	Models              string     `gorm:"column:models;type:text;not null"`
 	UpdatedBy           int64      `gorm:"column:updated_by;not null;default:0"`
 	Updated             *time.Time `gorm:"column:updated_at"`
+}
+
+// sharedBaseURL reads the stored model service address; NULL and blank both
+// mean the official endpoint of internet_environment.
+func sharedBaseURL(row platformCodeBuddyKeyRow) string {
+	if row.BaseURL == nil {
+		return ""
+	}
+	return strings.TrimSpace(*row.BaseURL)
 }
 
 func (platformCodeBuddyKeyRow) TableName() string { return "platform_codebuddy_keys" }
@@ -79,6 +92,7 @@ const platformCodeBuddyKeyID = 1
 type PlatformCodeBuddyKeyStatus struct {
 	Configured          bool       `json:"configured"`
 	InternetEnvironment string     `json:"internetEnvironment"`
+	BaseURL             string     `json:"baseUrl"`
 	Models              []string   `json:"models"`
 	UpdatedAt           *time.Time `json:"updatedAt,omitempty"`
 	UpdatedBy           string     `json:"updatedBy,omitempty"`
@@ -89,16 +103,22 @@ type PlatformCodeBuddyKeyStatus struct {
 }
 
 // PlatformCodeBuddyKeyUpdate replaces the shared key settings. An empty
-// APIKey keeps the stored key. Models must already be validated.
+// APIKey keeps the stored key; BaseURL is the effective service address after
+// the handler resolved an omitted field, empty meaning the official endpoint.
+// Models must already be validated.
 type PlatformCodeBuddyKeyUpdate struct {
 	APIKey              string
 	InternetEnvironment string
+	BaseURL             string
 	Models              []string
 }
 
 var (
 	ErrSharedCodeBuddyKeyRequired    = errors.New("shared CodeBuddy API Key is required")
 	ErrSharedCodeBuddyModelsRequired = errors.New("at least one shared CodeBuddy model is required")
+	// ErrSharedCodeBuddyBaseURLKeyRequired prevents a stored key from being
+	// sent to another host without the administrator restating the key.
+	ErrSharedCodeBuddyBaseURLKeyRequired = errors.New("shared CodeBuddy API Key is required to change the service address")
 )
 
 func (r *UsersRepo) platformCodeBuddyKey() (platformCodeBuddyKeyRow, bool) {
@@ -138,7 +158,7 @@ func (r *UsersRepo) SharedCodeBuddyKey() (SharedCodeBuddyKey, bool) {
 	if row, ok := r.platformCodeBuddyKey(); ok {
 		models := decodeSharedModels(row.Models)
 		if strings.TrimSpace(row.APIKey) != "" && len(models) > 0 {
-			return SharedCodeBuddyKey{APIKey: row.APIKey, InternetEnvironment: row.InternetEnvironment, Models: models}, true
+			return SharedCodeBuddyKey{APIKey: row.APIKey, BaseURL: sharedBaseURL(row), InternetEnvironment: row.InternetEnvironment, Models: models}, true
 		}
 	}
 	sponsor, ok := r.legacyCodeBuddySponsor()
@@ -163,6 +183,7 @@ func (r *UsersRepo) PlatformCodeBuddyKeyStatus() PlatformCodeBuddyKeyStatus {
 	if row, ok := r.platformCodeBuddyKey(); ok && strings.TrimSpace(row.APIKey) != "" {
 		status.Configured = true
 		status.InternetEnvironment = row.InternetEnvironment
+		status.BaseURL = sharedBaseURL(row)
 		if models := decodeSharedModels(row.Models); models != nil {
 			status.Models = models
 		}
@@ -184,11 +205,16 @@ func (r *UsersRepo) SetPlatformCodeBuddyKey(update PlatformCodeBuddyKeyUpdate, a
 		return ErrSharedCodeBuddyModelsRequired
 	}
 	row, _ := r.platformCodeBuddyKey()
-	if key := strings.TrimSpace(update.APIKey); key != "" {
-		row.APIKey = key
+	newKey := strings.TrimSpace(update.APIKey)
+	newBase := strings.TrimSpace(update.BaseURL)
+	if newKey != "" {
+		row.APIKey = newKey
 	}
 	if strings.TrimSpace(row.APIKey) == "" {
 		return ErrSharedCodeBuddyKeyRequired
+	}
+	if newBase != sharedBaseURL(row) && newKey == "" {
+		return ErrSharedCodeBuddyBaseURLKeyRequired
 	}
 	models, err := json.Marshal(update.Models)
 	if err != nil {
@@ -196,13 +222,17 @@ func (r *UsersRepo) SetPlatformCodeBuddyKey(update PlatformCodeBuddyKeyUpdate, a
 	}
 	now := time.Now().UTC()
 	row.ID = platformCodeBuddyKeyID
+	row.BaseURL = nil
+	if newBase != "" {
+		row.BaseURL = &newBase
+	}
 	row.InternetEnvironment = update.InternetEnvironment
 	row.Models = string(models)
 	row.UpdatedBy = actorID
 	row.Updated = &now
 	return r.DB.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"api_key", "internet_environment", "models", "updated_by", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"api_key", "base_url", "internet_environment", "models", "updated_by", "updated_at"}),
 	}).Create(&row).Error
 }
 

@@ -44,7 +44,7 @@ func (h *assistantHandlers) assistantChatUser(user domain.User) (chatUser domain
 		return user, nil, false
 	}
 	user.CodeBuddyAPIKey = key.APIKey
-	user.CodeBuddyBaseURL = ""
+	user.CodeBuddyBaseURL = key.BaseURL
 	user.CodeBuddyInternetEnvironment = key.InternetEnvironment
 	user.CodeBuddyModels = nil
 	return user, key.Models, true
@@ -75,7 +75,7 @@ func (h *assistantHandlers) chatCatalog(ctx context.Context, user domain.User) a
 	if !shared || !h.usesSharedKey(user) {
 		return withCodeBuddyPersonalModels(ctx, assistantChatCatalog(user.CodeBuddyInternetEnvironment, user.CodeBuddyAPIKey, nil), user)
 	}
-	return restrictAssistantCatalog(assistantChatCatalog(user.CodeBuddyInternetEnvironment, user.CodeBuddyAPIKey, key.Models), key.Models)
+	return restrictAssistantCatalog(assistantChatCatalog(key.InternetEnvironment, key.APIKey, key.Models), key.Models)
 }
 
 // turnCatalog is chatCatalog for a turn on model. The CodeBuddy model list is

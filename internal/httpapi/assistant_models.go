@@ -279,7 +279,11 @@ func (h *assistantHandlers) models(c *gin.Context) {
 	switch {
 	case usingSharedKey:
 		// Chat runs on the shared key, so list what that key's environment offers.
-		refreshCLIModels(c.Request.Context(), key.InternetEnvironment, key.APIKey)
+		// A custom service address owns its model names, so only the official
+		// endpoint is discovered through the CLI.
+		if key.BaseURL == "" && !domain.CodeBuddyUsesEnterpriseEndpoint(key.InternetEnvironment) {
+			refreshCLIModels(c.Request.Context(), key.InternetEnvironment, key.APIKey)
+		}
 		catalog = restrictAssistantCatalog(assistantChatCatalog(key.InternetEnvironment, key.APIKey, key.Models), key.Models)
 	case signedIn && strings.TrimSpace(user.CodeBuddyAPIKey) != "":
 		// A user's own key keeps their environment's models and default: the

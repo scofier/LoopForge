@@ -119,7 +119,7 @@ New accounts join the **LoopForge demo project**, which includes a LOOP made onl
 
   | Executor | Credentials | Installation |
   | --- | --- | --- |
-  | **CodeBuddy** | Personal key, or a shared key an administrator configures for chat and LOOP runs | Bundled by default, optional on source builds |
+  | **CodeBuddy** | Personal key, or a shared key an administrator configures for chat and LOOP runs, which can point at a self-hosted model service | Bundled by default, optional on source builds |
   | **Codex** | Personal key; a connected execution machine can use its local login | In the Docker image |
   | **Claude Code** | Personal key; a connected execution machine can use its local login | Installed from npm on first use, then cached |
   | **OpenCode · Kimi Code · Pi** | Personal key only | Installed from npm on first use, then cached |

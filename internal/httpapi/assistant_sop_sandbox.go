@@ -49,7 +49,7 @@ func (h *assistantHandlers) runSOPHelper(ctx context.Context, execution domain.T
 			if model, allowed = shared.Model(model); !allowed {
 				return "", fmt.Errorf("所选模型未在平台共享 CodeBuddy Key 中启用")
 			}
-			user.CodeBuddyAPIKey, user.CodeBuddyInternetEnvironment, user.CodeBuddyBaseURL = shared.APIKey, shared.InternetEnvironment, ""
+			user.CodeBuddyAPIKey, user.CodeBuddyInternetEnvironment, user.CodeBuddyBaseURL = shared.APIKey, shared.InternetEnvironment, shared.BaseURL
 		}
 	}
 	key, _ := assistantEngineCredential(user, executor)

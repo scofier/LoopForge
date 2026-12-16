@@ -5515,6 +5515,11 @@ Object.assign(window.LF_I18N_EN, {
   "添加 HTML 原型": "Add HTML prototype",
   "需求附件": "Requirement attachments"
 });
+Object.assign(window.LF_I18N_EN, {
+  "服务地址 / Base URL（可选）": "Service address / Base URL (optional)",
+  "自部署或自定义网关填服务地址和 API Key；留空使用所选网络环境的官方服务。": "For a self-hosted or custom gateway, enter the service address and API key; leave blank to use the official service of the selected network.",
+  "成员选择 CodeBuddy 且没有个人 CodeBuddy Key 时，可以使用下方勾选的模型。共享 Key 也可以指向自部署 / 自定义网关的模型服务。": "Members who select CodeBuddy and have no personal CodeBuddy key can use the models selected below. The shared key can also point at a self-hosted or custom gateway model service."
+});
 // Product labels added after v0.4.4. translate() still uses them on product chrome.
 // translateExact skips them, so a requirement or role titled the same way stays as typed.
 window.LF_I18N_PRODUCT_ONLY = {

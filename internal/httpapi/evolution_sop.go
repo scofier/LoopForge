@@ -576,7 +576,7 @@ func (h *evolutionHandlers) sopModelCredentialsFor(user domain.User, requested s
 		return user, "", errors.New(errAssistantSponsoredModel(key.Models))
 	}
 	user.CodeBuddyAPIKey = key.APIKey
-	user.CodeBuddyBaseURL = ""
+	user.CodeBuddyBaseURL = key.BaseURL
 	user.CodeBuddyInternetEnvironment = key.InternetEnvironment
 	user.CodeBuddyModels = nil
 	return user, chosen, nil

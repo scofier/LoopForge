@@ -80,6 +80,9 @@ func TestSharedCodeBuddyEffortsIgnoreAnOldPersonalOverride(t *testing.T) {
 
 func sponsorFixture(t *testing.T) (*repo.Store, domain.User) {
 	t.Helper()
+	// Existing tests describe the default deployment, where the shared key
+	// uses the official endpoint.
+	t.Setenv(repo.SharedCodeBuddyBaseURLEnv, "")
 	st, err := repo.OpenTest()
 	if err != nil {
 		t.Fatal(err)
@@ -424,5 +427,69 @@ func TestChatCatalogsListTheDefaultFirst(t *testing.T) {
 		if len(catalog.Models) == 0 || catalog.Models[0].ID != catalog.Default {
 			t.Fatalf("%s: default %q is not listed first in %+v", name, catalog.Default, catalog.Models)
 		}
+	}
+}
+
+// A deployment that points the shared CodeBuddy key at its own service
+// (AGENTFLOW_SHARED_CODEBUDDY_BASE_URL) hands that address to every borrow
+// path while keeping the key, its network environment and the allowed models.
+func TestSharedCodeBuddyBaseURLReachesEveryBorrowPath(t *testing.T) {
+	st, member := sponsorFixture(t)
+	stubCLIModelDiscovery(t)
+	t.Setenv(assistantSponsorLoginEnv, "sponsor")
+	const model = "glm-5.1"
+	const baseURL = "https://gw.example/v1"
+	if err := st.SetPlatformCodeBuddyKey(repo.PlatformCodeBuddyKeyUpdate{
+		APIKey: "platform-secret", InternetEnvironment: "ioa", Models: []string{model},
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := st.User(member.ID)
+	t.Setenv(repo.SharedCodeBuddyBaseURLEnv, baseURL)
+
+	borrowed := func(name string, user domain.User, ok bool) {
+		t.Helper()
+		if !ok || user.CodeBuddyBaseURL != baseURL || user.CodeBuddyAPIKey != "platform-secret" || user.CodeBuddyInternetEnvironment != "ioa" {
+			t.Fatalf("%s borrow = %+v, %v", name, user, ok)
+		}
+	}
+
+	h := &assistantHandlers{deps: &deps{repo: st}}
+	chatUser, shared, ok := h.assistantChatUser(stored)
+	borrowed("chat", chatUser, ok)
+	if strings.Join(shared, ",") != model {
+		t.Fatalf("chat shared models = %v", shared)
+	}
+	scheduled, models, ok := scheduleCredentialUser(st, stored, "", assistantEngineCodeBuddy)
+	borrowed("scheduled", scheduled, ok)
+	if strings.Join(models, ",") != model {
+		t.Fatalf("scheduled shared models = %v", models)
+	}
+	evo := &evolutionHandlers{deps: &deps{repo: st}}
+	sopUser, chosen, err := evo.sopModelCredentialsFor(stored, assistantEngineCodeBuddy+":"+model, true)
+	if err != nil || chosen != model || sopUser.CodeBuddyBaseURL != baseURL || sopUser.CodeBuddyAPIKey != "platform-secret" {
+		t.Fatalf("SOP model credentials = %+v, %q, %v", sopUser, chosen, err)
+	}
+	var helper domain.User
+	if _, err := h.runSOPHelper(context.Background(), domain.TelemetryContext{ResponsibleUserID: stored.ID, ProjectID: "platform"},
+		domain.AssistantDefaults{Executor: assistantEngineCodeBuddy, Model: model}, "policy", func(user domain.User) string {
+			helper = user
+			return ""
+		}); err == nil {
+		t.Fatal("an empty prompt must stop the helper call")
+	}
+	borrowed("SOP helper", helper, helper.ID != 0)
+
+	// A personal key keeps its own endpoint and is not affected.
+	personal := stored
+	personal.CodeBuddyAPIKey, personal.CodeBuddyBaseURL = "own-secret", "https://personal.example/v1"
+	if own, _, ok := h.assistantChatUser(personal); !ok || own.CodeBuddyBaseURL != "https://personal.example/v1" {
+		t.Fatalf("personal key was changed by the deployment address: %+v", own)
+	}
+
+	// Unsetting the variable restores the official endpoint.
+	t.Setenv(repo.SharedCodeBuddyBaseURLEnv, "")
+	if official, _, ok := h.assistantChatUser(stored); !ok || official.CodeBuddyBaseURL != "" {
+		t.Fatalf("unset variable must keep the official endpoint: %+v", official)
 	}
 }

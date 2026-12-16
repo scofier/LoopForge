@@ -378,7 +378,7 @@ func scheduleCredentialUser(r *repo.Store, user domain.User, projectID, engine s
 		return user, nil, false
 	}
 	user.CodeBuddyAPIKey = key.APIKey
-	user.CodeBuddyBaseURL = ""
+	user.CodeBuddyBaseURL = key.BaseURL
 	user.CodeBuddyInternetEnvironment = key.InternetEnvironment
 	return user, key.Models, true
 }

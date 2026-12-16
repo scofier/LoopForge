@@ -151,3 +151,69 @@ func TestResolveRole(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateSharedCodeBuddyBaseURL(t *testing.T) {
+	for _, tc := range []struct{ value, wantError string }{
+		{"", ""},
+		{" \t ", ""},
+		{"https://gw.example/v1", ""},
+		{"ftp://gw.example", "AGENTFLOW_SHARED_CODEBUDDY_BASE_URL"},
+		{"https://user:pass@gw.example/v1", "AGENTFLOW_SHARED_CODEBUDDY_BASE_URL"},
+		{"https://gw.example/v1?x=1", "AGENTFLOW_SHARED_CODEBUDDY_BASE_URL"},
+	} {
+		t.Setenv("AGENTFLOW_SHARED_CODEBUDDY_BASE_URL", tc.value)
+		err := validateSharedCodeBuddyBaseURL()
+		if tc.wantError == "" {
+			if err != nil {
+				t.Fatalf("%q: %v", tc.value, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+			t.Fatalf("%q: %v", tc.value, err)
+		}
+	}
+}
+
+// An unusable shared CodeBuddy service address must stop every role at
+// startup; a usable one must let startup continue past the check.
+func TestSharedCodeBuddyBaseURLStopsStartup(t *testing.T) {
+	if os.Getenv("TEST_SHARED_BASE_URL_CHILD") != "" {
+		os.Args = append([]string{os.Args[0]}, strings.Fields(os.Getenv("TEST_SHARED_BASE_URL_ARGS"))...)
+		main()
+		os.Exit(0)
+	}
+	root := t.TempDir()
+	for _, tc := range []struct {
+		value     string
+		args      string
+		wantError string
+	}{
+		{"ftp://gw.example", "", "AGENTFLOW_SHARED_CODEBUDDY_BASE_URL"},
+		{"https://user:pass@gw.example/v1", "-role api", "AGENTFLOW_SHARED_CODEBUDDY_BASE_URL"},
+		{"https://gw.example/v1?x=1", "-role worker", "AGENTFLOW_SHARED_CODEBUDDY_BASE_URL"},
+		{"", "-cli-action=status", ""},
+		{"https://gw.example/v1", "-cli-action=status", ""},
+	} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestSharedCodeBuddyBaseURLStopsStartup$")
+		cmd.Env = append(os.Environ(),
+			"TEST_SHARED_BASE_URL_CHILD=1",
+			"TEST_SHARED_BASE_URL_ARGS="+tc.args,
+			"AGENTFLOW_MANAGED_CLI_ROOT="+filepath.Join(root, "managed-cli"),
+			"AGENTFLOW_MANAGED_CLI_CONFIG="+filepath.Join(root, "invalid.json"),
+			"AGENTFLOW_SHARED_CODEBUDDY_BASE_URL="+tc.value,
+		)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if tc.wantError == "" {
+			if err != nil || !json.Valid(out) {
+				t.Fatalf("%q: output=%s stderr=%s err=%v", tc.value, out, stderr.String(), err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(stderr.String(), tc.wantError) {
+			t.Fatalf("%q: output=%s stderr=%s err=%v", tc.value, out, stderr.String(), err)
+		}
+	}
+}

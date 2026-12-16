@@ -3,6 +3,7 @@ package repo
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -25,15 +26,38 @@ import (
 // configured.
 const (
 	CodeBuddySponsorLoginEnv = "AGENTFLOW_ASSISTANT_SPONSOR_LOGIN"
-	SponsoredCodeBuddyModel  = "deepseek-v4.1-flash"
+	// SharedCodeBuddyBaseURLEnv points the shared key at a self-hosted
+	// CodeBuddy-compatible service. Unset or blank keeps the official endpoint.
+	SharedCodeBuddyBaseURLEnv = "AGENTFLOW_SHARED_CODEBUDDY_BASE_URL"
+	SponsoredCodeBuddyModel   = "deepseek-v4.1-flash"
 	// MaxSharedCodeBuddyModels bounds the allow list of the shared key.
 	MaxSharedCodeBuddyModels = 32
 )
+
+// SharedCodeBuddyBaseURL is the service address of a deployment's shared
+// CodeBuddy key, or "" when the shared key uses the official endpoint.
+func SharedCodeBuddyBaseURL() string {
+	return strings.TrimSpace(os.Getenv(SharedCodeBuddyBaseURLEnv))
+}
+
+// SharedCodeBuddyBaseURLFromEnv validates SharedCodeBuddyBaseURL for process
+// startup: an unusable address must stop the process instead of silently
+// sending shared-key traffic to the official endpoint.
+func SharedCodeBuddyBaseURLFromEnv() (string, error) {
+	raw := SharedCodeBuddyBaseURL()
+	if raw == "" || domain.ValidCLIBaseURL(raw) {
+		return raw, nil
+	}
+	return "", fmt.Errorf("%s=%q is not a valid http(s) service address", SharedCodeBuddyBaseURLEnv, raw)
+}
 
 // SharedCodeBuddyKey is the key users without their own borrow.
 type SharedCodeBuddyKey struct {
 	APIKey              string
 	InternetEnvironment string
+	// BaseURL is the deployment's own CodeBuddy-compatible service, empty for
+	// the official endpoint (see SharedCodeBuddyBaseURLEnv).
+	BaseURL string
 	// Models are the models it may run; the first is the default.
 	Models []string
 	// SponsorID is the lending account under AGENTFLOW_ASSISTANT_SPONSOR_LOGIN,
@@ -135,17 +159,18 @@ func (r *UsersRepo) legacyCodeBuddySponsor() (domain.User, bool) {
 // SharedCodeBuddyKey returns the key users without their own borrow: the one
 // configured under 平台管理, else the legacy sponsor account's.
 func (r *UsersRepo) SharedCodeBuddyKey() (SharedCodeBuddyKey, bool) {
+	baseURL := SharedCodeBuddyBaseURL()
 	if row, ok := r.platformCodeBuddyKey(); ok {
 		models := decodeSharedModels(row.Models)
 		if strings.TrimSpace(row.APIKey) != "" && len(models) > 0 {
-			return SharedCodeBuddyKey{APIKey: row.APIKey, InternetEnvironment: row.InternetEnvironment, Models: models}, true
+			return SharedCodeBuddyKey{APIKey: row.APIKey, BaseURL: baseURL, InternetEnvironment: row.InternetEnvironment, Models: models}, true
 		}
 	}
 	sponsor, ok := r.legacyCodeBuddySponsor()
 	if !ok {
 		return SharedCodeBuddyKey{}, false
 	}
-	return SharedCodeBuddyKey{APIKey: sponsor.CodeBuddyAPIKey, InternetEnvironment: sponsor.CodeBuddyInternetEnvironment, Models: []string{SponsoredCodeBuddyModel}, SponsorID: sponsor.ID}, true
+	return SharedCodeBuddyKey{APIKey: sponsor.CodeBuddyAPIKey, BaseURL: baseURL, InternetEnvironment: sponsor.CodeBuddyInternetEnvironment, Models: []string{SponsoredCodeBuddyModel}, SponsorID: sponsor.ID}, true
 }
 
 // SharedCodeBuddyModels returns the models users without their own key may

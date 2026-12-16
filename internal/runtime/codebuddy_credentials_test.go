@@ -69,3 +69,27 @@ func TestBindCodeBuddyEnterpriseCredentialPreservesSettings(t *testing.T) {
 		t.Fatalf("missing enterprise endpoint returned %v", err)
 	}
 }
+
+// A shared key lent on a deployment's own service reaches the CLI through
+// CODEBUDDY_BASE_URL while keeping the shared key and its network environment.
+func TestBindSharedCodeBuddyBaseURLReachesTheCLIEnvironment(t *testing.T) {
+	credential := CodeBuddyCredential{
+		APIKey: "ck_shared", BaseURL: "https://gw.example/v1", InternetEnvironment: "internal", Sponsored: true,
+	}
+	env := map[string]string{}
+	if _, err := BindCodeBuddyCredential([]string{"codebuddy", "-p"}, env, credential, t.TempDir(), "", false); err != nil {
+		t.Fatal(err)
+	}
+	if env["CODEBUDDY_BASE_URL"] != credential.BaseURL || env["CODEBUDDY_API_KEY"] != credential.APIKey ||
+		env["CODEBUDDY_INTERNET_ENVIRONMENT"] != credential.InternetEnvironment {
+		t.Fatalf("shared credential environment = %v", env)
+	}
+	// Without a deployment service address the shared key keeps the official endpoint.
+	env = map[string]string{}
+	if _, err := BindCodeBuddyCredential([]string{"codebuddy", "-p"}, env, CodeBuddyCredential{APIKey: "ck_shared", InternetEnvironment: "internal", Sponsored: true}, t.TempDir(), "", false); err != nil {
+		t.Fatal(err)
+	}
+	if env["CODEBUDDY_BASE_URL"] != "" || env["CODEBUDDY_API_KEY"] != "ck_shared" {
+		t.Fatalf("official shared credential environment = %v", env)
+	}
+}

@@ -23,6 +23,10 @@ func TestMain(m *testing.M) {
 		return
 	}
 	cleanup := repo.UseSandboxVisibleTempDir()
+	// The shared CodeBuddy key uses the official endpoint unless a test says
+	// otherwise (AGENTFLOW_SHARED_CODEBUDDY_BASE_URL), so a value exported in
+	// the shell must not change what these tests borrow.
+	os.Unsetenv(repo.SharedCodeBuddyBaseURLEnv)
 	code := m.Run()
 	cleanup()
 	os.Exit(code)

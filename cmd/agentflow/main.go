@@ -76,6 +76,13 @@ func loadDotEnv() {
 	}
 }
 
+// validateSharedCodeBuddyBaseURL stops startup when the deployment configured
+// an unusable shared CodeBuddy service address (AGENTFLOW_SHARED_CODEBUDDY_BASE_URL).
+func validateSharedCodeBuddyBaseURL() error {
+	_, err := repo.SharedCodeBuddyBaseURLFromEnv()
+	return err
+}
+
 func main() {
 	if runtime.RunMCPCallCLI(os.Args[1:]) {
 		return
@@ -100,6 +107,9 @@ func main() {
 	credentialAction := flag.String("credential-action", "", "Bot credential administration: status or reencrypt; exits without starting services")
 	flag.Parse()
 	loadDotEnv()
+	if err := validateSharedCodeBuddyBaseURL(); err != nil {
+		log.Fatal(err)
+	}
 	if *browserImage {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		image, err := runtime.EnsureBrowserImage(ctx)

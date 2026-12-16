@@ -26,6 +26,9 @@ type sopExecutorAccess struct {
 	usesRunner      bool
 	execution       domain.TelemetryContext
 	sharedCodeBuddy bool
+	// codeBuddyBaseURL is the address the run's CodeBuddy credential uses,
+	// personal or shared (see AGENTFLOW_SHARED_CODEBUDDY_BASE_URL).
+	codeBuddyBaseURL string
 }
 
 func (e *Engine) sopExecutorAccess(ec domain.TelemetryContext) sopExecutorAccess {
@@ -35,9 +38,10 @@ func (e *Engine) sopExecutorAccess(ec domain.TelemetryContext) sopExecutorAccess
 func newSOPExecutorAccess(s *repo.Store, ec domain.TelemetryContext) sopExecutorAccess {
 	user, _ := s.User(ec.ResponsibleUserID)
 	runner, _ := s.Runner(ec.ExecutionRunnerID)
+	credential := resolveCodeBuddyCredential(s, user.ID)
 	return sopExecutorAccess{
 		user: user, runner: runner, usesRunner: ec.ExecutionRunnerID != "", execution: ec,
-		sharedCodeBuddy: resolveCodeBuddyCredential(s, user.ID).Sponsored,
+		sharedCodeBuddy: credential.Sponsored, codeBuddyBaseURL: credential.BaseURL,
 	}
 }
 
@@ -114,7 +118,7 @@ func (a sopExecutorAccess) configured(kind string) bool {
 		if !a.runner.SupportsProvider(kind) {
 			return false
 		}
-		if kind == "codebuddy" && strings.TrimSpace(a.user.CodeBuddyBaseURL) != "" && !a.runner.SupportsCodeBuddyBaseURL() {
+		if kind == "codebuddy" && strings.TrimSpace(a.codeBuddyBaseURL) != "" && !a.runner.SupportsCodeBuddyBaseURL() {
 			return false
 		}
 	}

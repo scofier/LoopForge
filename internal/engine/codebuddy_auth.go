@@ -31,7 +31,7 @@ func resolveCodeBuddyCredential(s *repo.Store, userID int64) runtime.CodeBuddyCr
 	if !ok || (shared.SponsorID != 0 && shared.SponsorID == user.ID) {
 		return runtime.CodeBuddyCredential{InternetEnvironment: user.CodeBuddyInternetEnvironment}
 	}
-	return runtime.CodeBuddyCredential{APIKey: shared.APIKey, InternetEnvironment: shared.InternetEnvironment, Sponsored: true, SponsoredModels: shared.Models}
+	return runtime.CodeBuddyCredential{APIKey: shared.APIKey, BaseURL: shared.BaseURL, InternetEnvironment: shared.InternetEnvironment, Sponsored: true, SponsoredModels: shared.Models}
 }
 
 const sponsoredRunEvent = "model.sponsored"

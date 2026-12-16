@@ -44,7 +44,7 @@ func (h *assistantHandlers) assistantChatUser(user domain.User) (chatUser domain
 		return user, nil, false
 	}
 	user.CodeBuddyAPIKey = key.APIKey
-	user.CodeBuddyBaseURL = ""
+	user.CodeBuddyBaseURL = key.BaseURL
 	user.CodeBuddyInternetEnvironment = key.InternetEnvironment
 	user.CodeBuddyModels = nil
 	return user, key.Models, true

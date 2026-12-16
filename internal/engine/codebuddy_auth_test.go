@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -173,5 +175,103 @@ func TestSponsoredExecutorPinsModelAndExplains(t *testing.T) {
 	}
 	if notes != 1 {
 		t.Fatalf("run notes = %d, events %+v", notes, current.Events)
+	}
+}
+
+// A deployment that points the shared key at its own service
+// (AGENTFLOW_SHARED_CODEBUDDY_BASE_URL) reaches the engine credential used by
+// local sandboxes and execution machines, and leaves personal credentials alone.
+func TestResolveCodeBuddyCredentialCarriesSharedBaseURL(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	for _, user := range []domain.User{
+		{ID: 21, LoginName: "owner", CodeBuddyAPIKey: "ck_user"},
+		{ID: 22, LoginName: "newcomer"},
+	} {
+		if err := s.PutUser(user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(repo.CodeBuddySponsorLoginEnv, "")
+	t.Setenv(repo.SharedCodeBuddyBaseURLEnv, "")
+	if err := s.SetPlatformCodeBuddyKey(repo.PlatformCodeBuddyKeyUpdate{
+		APIKey: "ck_platform", InternetEnvironment: "internal", Models: []string{"glm-5.1", "kimi-k2.6"},
+	}, 21); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveCodeBuddyCredential(s, 22); !got.Sponsored || got.BaseURL != "" {
+		t.Fatalf("unset variable must keep the official endpoint: %+v", got)
+	}
+	const baseURL = "https://gw.example/v1"
+	t.Setenv(repo.SharedCodeBuddyBaseURLEnv, baseURL)
+	got := resolveCodeBuddyCredential(s, 22)
+	if !got.Sponsored || got.BaseURL != baseURL || got.APIKey != "ck_platform" || got.InternetEnvironment != "internal" ||
+		strings.Join(got.SponsoredModels, ",") != "glm-5.1,kimi-k2.6" {
+		t.Fatalf("shared credential = %+v", got)
+	}
+	if own := resolveCodeBuddyCredential(s, 21); own.Sponsored || own.BaseURL != "" || own.APIKey != "ck_user" {
+		t.Fatalf("personal credential was changed: %+v", own)
+	}
+	credentials := New(s, nil).resolveRunCredentials(domain.Run{ExecutionContext: domain.TelemetryContext{ResponsibleUserID: 22}})
+	if credentials.CodeBuddy.BaseURL != baseURL {
+		t.Fatalf("run credentials = %+v", credentials.CodeBuddy)
+	}
+}
+
+// Execution machines receive the shared key's service address, and machines
+// that cannot use it are told to upgrade instead of talking to the official one.
+func TestSharedCodeBuddyBaseURLDispatchRequiresUpgradedRunner(t *testing.T) {
+	e, _ := cvEEngine(t)
+	runner := cvERunner(t, e, "shared-base-url", domain.RunnerStatusOnline, "codebuddy")
+	for i := range runner.Runtimes {
+		runner.Runtimes[i].AuthMode = domain.RuntimeAuthPersonal
+	}
+	runner.RunnerVersion = "0.11.1"
+	if err := e.repo.PutRunner(runner); err != nil {
+		t.Fatal(err)
+	}
+	const baseURL = "https://gw.example/v1"
+	run := cvERunnerRun("shared-base-url-run", runner.ID)
+	node := domain.WorkflowNode{ID: "agent", Type: "agent"}
+	sb := &runEnvironment{credentials: runtime.RunCredentials{
+		CodeBuddy: runtime.CodeBuddyCredential{APIKey: "ck_platform", BaseURL: baseURL, InternetEnvironment: "internal", Sponsored: true},
+	}}
+	dispatch := func(ctx context.Context) error {
+		_, err := e.dispatchRunnerTask(ctx, runner.ID, run, node, sb, "workspace",
+			domain.ExecutorDefinition{ID: "codebuddy", Kind: "codebuddy"}, domain.AgentDefinition{ID: "a"},
+			domain.AgentAssetBundle{}, "prompt", "inv", runtime.InvocationOptions{}, nil)
+		return err
+	}
+	if err := dispatch(context.Background()); err == nil || !strings.Contains(err.Error(), domain.RunnerVersionCodeBuddyBaseURL) {
+		t.Fatalf("an old runner accepted the shared base URL: %v", err)
+	}
+	if tasks := e.repo.RunnerTasks(); len(tasks) != 0 {
+		t.Fatalf("a rejected dispatch queued %d tasks", len(tasks))
+	}
+	runner.RunnerVersion = domain.RunnerVersionCodeBuddyBaseURL
+	if err := e.repo.PutRunner(runner); err != nil {
+		t.Fatal(err)
+	}
+	// Read the queued payload as the runner receives it, before a terminal
+	// task state scrubs credentials from the stored row.
+	var queued *domain.RunnerInvocation
+	e.SetRunnerDispatchNotify(func(string) {
+		for _, task := range e.repo.RunnerTasks() {
+			if task.Invocation != nil && task.RunID == run.ID {
+				queued = task.Invocation
+			}
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := dispatch(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("dispatch = %v", err)
+	}
+	if queued == nil || queued.CodeBuddyBaseURL != baseURL || queued.CodeBuddyAPIKey != "ck_platform" ||
+		queued.CodeBuddyInternetEnvironment != "internal" {
+		t.Fatalf("queued invocation = %+v", queued)
 	}
 }
